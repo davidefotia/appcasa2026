@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apri Tribù</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#F6F7F9">
+<link rel="icon" href="icona-192.png">
+<link rel="stylesheet" href="stile.css">
+<script>
+// Il widget può aprire solo indirizzi web: da qui si passa all'app. Senza l'app si resta sulla versione web.
+var APP = 'intent://oggi#Intent;scheme=tribu;package=it.fotia.famiglia;S.browser_fallback_url=' + encodeURIComponent(location.origin + '/') + ';end';
+var nav = (performance.getEntriesByType('navigation')[0] || {}).type;
+if (!/Android/.test(navigator.userAgent)) location.replace('/');
+else if (nav !== 'reload' && nav !== 'back_forward') location.href = APP;
+</script>
+</head>
+<body><div class="accesso"><h1>Tribù</h1><a class="btn" id="app">Apri l'app</a><a class="btn chiaro" href="/">Usa la versione web</a></div>
+<script>document.getElementById('app').href = APP;</script></body>
+</html>
