@@ -1,0 +1,98 @@
+// Lettura del conto tramite Enable Banking. Sola lettura: qui non esiste nessuna chiamata di pagamento.
+// Chi può usarla lo decide il database di famiglia: il token di chi chiama deve poter leggere impostazioni/banca.
+import { createPrivateKey, sign, randomUUID } from 'node:crypto';
+
+const EB = 'https://api.enablebanking.com';
+const DOC = 'https://firestore.googleapis.com/v1/projects/casa-mia-60cfb/databases/(default)/documents/impostazioni/banca';
+const RITORNO = 'https://appcasa2026.vercel.app/banca.html';
+const b64 = (x) => Buffer.from(typeof x === 'string' ? x : JSON.stringify(x)).toString('base64url');
+
+class Errore extends Error { constructor(stato, testo) { super(testo); this.stato = stato; } }
+
+function gettone() {
+  const id = process.env.ENABLE_BANKING_APP_ID?.trim(), pem = process.env.ENABLE_BANKING_KEY?.trim().replace(/\\n/g, '\n');
+  if (!id || !pem) throw new Errore(503, 'chiavi mancanti');
+  let chiave;
+  try { chiave = createPrivateKey(pem); } catch { throw new Errore(503, 'chiave non valida'); }
+  const ora = Math.floor(Date.now() / 1000), corpo = `${b64({ typ: 'JWT', alg: 'RS256', kid: id })}.${b64({ iss: 'enablebanking.com', aud: 'api.enablebanking.com', iat: ora, exp: ora + 600 })}`;
+  return `${corpo}.${sign('RSA-SHA256', Buffer.from(corpo), chiave).toString('base64url')}`;
+}
+async function eb(via, corpo) {
+  const r = await fetch(EB + via, { method: corpo ? 'POST' : 'GET', headers: { Authorization: `Bearer ${gettone()}`, 'Content-Type': 'application/json' }, body: corpo && JSON.stringify(corpo) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Errore(r.status === 429 ? 429 : 502, String(j.error || j.code || `enable banking ${r.status}`).slice(0, 80));
+  return j;
+}
+
+/** Il documento con la sessione, letto e scritto con i permessi di chi chiama. */
+async function documento(token, dati) {
+  const campi = dati && { fields: Object.fromEntries(Object.entries(dati).map(([k, v]) => [k, { stringValue: v }])) };
+  const r = await fetch(DOC, { method: dati ? 'PATCH' : 'GET', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: campi && JSON.stringify(campi) });
+  if (r.status === 404 && !dati) return {};
+  if (!r.ok) throw new Errore(r.status === 401 || r.status === 403 ? 403 : 502, 'accesso non consentito');
+  const j = await r.json();
+  return Object.fromEntries(Object.entries(j.fields || {}).map(([k, v]) => [k, v.stringValue]));
+}
+
+/** Toglie IBAN, numeri di carta e codici lunghi: resta solo quello che serve a capire la spesa. */
+export function pulisci(t) {
+  return String(t || '').replace(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/g, ' ')
+    .replace(/\b(?:\d[ -]?){9,}\b/g, ' ').replace(/\b(?=\w*\d\w*\d\w*\d)[A-Z0-9]{10,}\b/gi, ' ').replace(/[*xX]{4,}\s?\d{2,4}/g, ' ')
+    .replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+export function movimento(t) {
+  const esce = t.credit_debit_indicator === 'DBIT', v = Math.round(Math.abs(Number(t.transaction_amount?.amount)) * 100);
+  return {
+    id: t.entry_reference || t.transaction_id || null, giorno: t.booking_date || t.transaction_date || t.value_date || null, centesimi: esce ? -v : v,
+    nome: pulisci((esce ? t.creditor : t.debtor)?.name), causale: pulisci((t.remittance_information || []).join(' ')), mcc: t.merchant_category_code || null, definitivo: t.status === 'BOOK',
+  };
+}
+
+const AZIONI = {
+  async stato(d) { return { chiavi: !!(process.env.ENABLE_BANKING_APP_ID && process.env.ENABLE_BANKING_KEY), collegato: !!d.sessione && d.scade > new Date().toISOString(), scade: d.scade || null }; },
+  async avvia(_, q) {
+    const ing = (await eb('/aspsps?country=IT')).aspsps?.find((a) => /^ING\b/i.test(a.name));
+    if (!ing) throw new Errore(502, 'ING non trovata');
+    const giorni = Math.min(180, Math.floor((ing.maximum_consent_validity || 180 * 86400) / 86400));
+    const r = await eb('/auth', { access: { valid_until: new Date(Date.now() + giorni * 864e5 - 36e5).toISOString() }, aspsp: { name: ing.name, country: 'IT' }, state: /^[\w-]{16,80}$/.test(q.stato) ? q.stato : randomUUID(), redirect_url: RITORNO, psu_type: 'personal', language: 'it' });
+    return { url: r.url };
+  },
+  async completa(_, q, token) {
+    if (typeof q.code !== 'string' || q.code.length > 500) throw new Errore(400, 'codice mancante');
+    const r = await eb('/sessions', { code: q.code }), conti = (r.accounts || []).filter((a) => a.uid);
+    if (!conti.length) throw new Errore(502, 'nessun conto collegato');
+    await documento(token, { sessione: r.session_id, scade: r.access.valid_until, conti: JSON.stringify(conti.map((a) => ({ uid: a.uid, tipo: a.cash_account_type || '', nome: pulisci(a.product || a.details || '') }))) });
+    return { conti: conti.length };
+  },
+  async movimenti(d, q) {
+    if (!d.sessione) throw new Errore(409, 'conto non collegato');
+    const dal = /^\d{4}-\d\d-\d\d$/.test(q.dal) ? q.dal : new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), conti = [];
+    for (const c of JSON.parse(d.conti || '[]')) {
+      const s = (await eb(`/accounts/${encodeURIComponent(c.uid)}/balances`)).balances || [], movimenti = [];
+      let k = null;
+      for (let i = 0; i < 20; i++) {
+        const r = await eb(`/accounts/${encodeURIComponent(c.uid)}/transactions?date_from=${dal}${k ? `&continuation_key=${encodeURIComponent(k)}` : ''}`);
+        movimenti.push(...(r.transactions || []).map(movimento)); k = r.continuation_key; if (!k) break;
+      }
+      conti.push({ nome: c.nome, tipo: c.tipo, saldi: s.map((x) => ({ tipo: x.balance_type, centesimi: Math.round(Number(x.balance_amount?.amount) * 100) })), movimenti });
+    }
+    return { conti };
+  },
+};
+
+export default async function (req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (req.method !== 'POST') throw new Errore(405, 'solo POST');
+    const token = /^Bearer ([\w.-]+)$/.exec(req.headers.authorization || '')?.[1];
+    if (!token) throw new Errore(401, 'serve l\'accesso');
+    const q = req.body && typeof req.body === 'object' ? req.body : {};
+    if (!Object.hasOwn(AZIONI, q.azione)) throw new Errore(400, 'azione sconosciuta');
+    const d = await documento(token); // prima di tutto: se il database dice no, ci si ferma qui
+    res.status(200).json(await AZIONI[q.azione](d, q, token));
+  } catch (e) {
+    // mai dati del conto nei registri
+    if (!e.stato) console.error('banca:', e.name);
+    res.status(e.stato || 500).json({ errore: e.stato ? e.message : 'errore interno' });
+  }
+}
