@@ -39,14 +39,38 @@ async function documento(token, dati) {
 export function pulisci(t) {
   return String(t || '').replace(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/g, ' ')
     .replace(/\b(?:\d[ -]?){9,}\b/g, ' ').replace(/\b(?=\w*\d\w*\d\w*\d)[A-Z0-9]{10,}\b/gi, ' ').replace(/[*xX]{4,}\s?\d{2,4}/g, ' ')
-    .replace(/\s+/g, ' ').trim().slice(0, 200);
+    .replace(/\s+/g, ' ').trim().slice(0, 600);
+}
+const bello = (t) => { const x = t.replace(/\b(?:S\.?\s?R\.?\s?L\.?\s?S?\.?|S\.?\s?P\.?\s?A\.?|S\.?\s?A\.?\s?S\.?)(?=\s|$)/gi, ' ').replace(/[\s.,*-]+$/, '').replace(/\s+/g, ' ').trim(); return /[a-z]/.test(x) ? x : x.toLowerCase().replace(/(^|[\s.(/-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase()); };
+/** Il nome del negozio, senza i codici che le casse ci attaccano. */
+function negozio(n) {
+  if (/^(?:amzn|amazon)/i.test(n)) return /music/i.test(n) ? 'Amazon Music' : /prime/i.test(n) ? 'Amazon Prime' : 'Amazon';
+  if (/^google\s*\*/i.test(n)) return 'Google ' + n.replace(/^google\s*\*\s*/i, '');
+  return bello(n.replace(/^(?:sumup|paypal|sq|zettle_?|nexi)\s*\*\s*/i, '').replace(/\*\s*/g, ' ').replace(/_TRANSACTIONS$/i, '').replace(/\s+\d{2,}$/, '').replace(/^WWW\./i, ''));
+}
+/** Legge le causali di ING: tipo, nome da mostrare, nota breve e giorno in cui si è speso. */
+export function leggiCausale(grezza) {
+  const t = pulisci(grezza); let m;
+  const g = /\bdel (\d\d)\/(\d\d)\/(\d{4}) alle ore/.exec(t), giorno = g ? `${g[3]}-${g[2]}-${g[1]}` : null;
+  if (/^Maggiorazione/i.test(t)) return { tipo: 'banca', nome: 'Commissione di cambio', causale: '' };
+  if (/^Operazione\b/i.test(t) && (m = /\bpresso\s+(.+?)(?:\s+-\s+Transazione.*|\.?\s*Tasso di cambio.*)?$/i.exec(t))) return { tipo: 'carta', nome: negozio(m[1]), causale: '', giorno };
+  if (/Addebito SDD/i.test(t)) {
+    const rif = (/\bRif\.\s*(.*)$/i.exec(t)?.[1] || '').replace(/^\/|\/$/g, '').slice(0, 80);
+    if (/RAPPORTI INTERNI/i.test(t)) return { tipo: 'finanziamento', nome: 'Rata mutuo ING', causale: /installment n\. (\d+)/i.test(rif) ? `Rata ${/installment n\. (\d+)/i.exec(rif)[1]}` : 'Seconda parte' };
+    const c = (/Creditor id\.\s*(.*?)\s*Id Mandato/i.exec(t)?.[1] || '').trim();
+    const nome = /paypal/i.test(c) ? 'PayPal' : /amazon/i.test(c) ? 'Amazon' : /satispay/i.test(c) ? 'Satispay' : /agenzia delle entrate/i.test(c) ? 'Agenzia delle Entrate' : bello(c);
+    return { tipo: 'addebito', nome: nome || 'Addebito diretto', causale: /^paypal$/i.test(rif) || nome === 'Amazon' ? '' : /PIANO DI RATEAZIONE/i.test(rif) ? 'Rateazione' : /^FOTIA|^ABBONATO/i.test(rif) ? '' : rif };
+  }
+  if (/PRESTITI ARANCIO/i.test(t)) return { tipo: 'finanziamento', nome: 'Prestito ING', causale: /RATA N\. ?(\d+)/i.test(t) ? `Rata ${/RATA N\. ?(\d+)/i.exec(t)[1]}` : '' };
+  if ((m = /A favore di\s+(.+?)\s+(?:IBAN beneficiario.*?)?Note:\s*(.*)$/i.exec(t))) return { tipo: 'bonifico', nome: bello(m[1]), causale: m[2].slice(0, 80) };
+  if ((m = /Anagrafica Ordinante\s+(.+?)\s+Note:\s*(.*)$/i.exec(t))) return { tipo: 'bonifico', nome: bello(m[1]), causale: m[2].replace(/\s*-?\s*NUMERO PRATICA.*$/i, '').slice(0, 80) };
+  if (/^(?:Canone|Estratto conto|Imposta|Commissione)/i.test(t)) return { tipo: 'banca', nome: t.replace(/\s+al \d+$/, '').slice(0, 60), causale: '' };
+  return { tipo: null, nome: '', causale: t.slice(0, 120) };
 }
 export function movimento(t) {
   const esce = t.credit_debit_indicator === 'DBIT', v = Math.round(Math.abs(Number(t.transaction_amount?.amount)) * 100);
-  return {
-    id: t.entry_reference || t.transaction_id || null, giorno: t.booking_date || t.transaction_date || t.value_date || null, centesimi: esce ? -v : v,
-    nome: pulisci((esce ? t.creditor : t.debtor)?.name), causale: pulisci((t.remittance_information || []).join(' ')), mcc: t.merchant_category_code || null, definitivo: t.status === 'BOOK',
-  };
+  const c = leggiCausale((t.remittance_information || []).join(' ')), contabile = t.booking_date || t.transaction_date || t.value_date || null;
+  return { giorno: c.giorno || contabile, contabile, centesimi: esce ? -v : v, tipo: c.tipo, nome: c.nome || bello(pulisci((esce ? t.creditor : t.debtor)?.name)), causale: c.causale, definitivo: t.status === 'BOOK' };
 }
 
 const AZIONI = {
