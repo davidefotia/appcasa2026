@@ -94,10 +94,25 @@ const AZIONI = {
     const dal = /^\d{4}-\d\d-\d\d$/.test(q.dal) ? q.dal : new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), conti = [];
     for (const c of JSON.parse(d.conti || '[]')) {
       const s = (await eb(`/accounts/${encodeURIComponent(c.uid)}/balances`)).balances || [], movimenti = [];
-      let k = null;
-      for (let i = 0; i < 20; i++) {
-        const r = await eb(`/accounts/${encodeURIComponent(c.uid)}/transactions?date_from=${dal}${k ? `&continuation_key=${encodeURIComponent(k)}` : ''}`);
-        movimenti.push(...(r.transactions || []).map(movimento)); k = r.continuation_key; if (!k) break;
+      const leggi = async (al) => {
+        const r = []; let k = null;
+        for (let i = 0; i < 10; i++) {
+          const x = await eb(`/accounts/${encodeURIComponent(c.uid)}/transactions?date_from=${dal}${al ? `&date_to=${al}` : ''}${k ? `&continuation_key=${encodeURIComponent(k)}` : ''}`);
+          r.push(...(x.transactions || [])); k = x.continuation_key; if (!k) break;
+        }
+        return r.map(movimento);
+      };
+      movimenti.push(...await leggi());
+      // ING dà al massimo 100 movimenti per volta: se siamo al limite si chiede anche il periodo prima
+      for (let i = 0; i < 3 && movimenti.length >= 100 * (i + 1); i++) {
+        const primo = movimenti.reduce((x, m) => (m.contabile && m.contabile < x ? m.contabile : x), '9999');
+        if (primo <= dal || primo === '9999') break;
+        let altri; try { altri = await leggi(primo); } catch { break; }
+        const resto = movimenti.filter((m) => m.contabile !== primo), n = movimenti.length;
+        // il giorno di confine può essere a metà: vale la lettura più completa
+        const qui = movimenti.filter((m) => m.contabile === primo), la = altri.filter((m) => m.contabile === primo);
+        movimenti.splice(0, n, ...resto, ...(la.length >= qui.length ? la : qui), ...altri.filter((m) => m.contabile !== primo));
+        if (movimenti.length === n) break;
       }
       conti.push({ nome: c.nome, tipo: c.tipo, saldi: s.map((x) => ({ tipo: x.balance_type, centesimi: Math.round(Number(x.balance_amount?.amount) * 100) })), movimenti });
     }
