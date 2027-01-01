@@ -10,8 +10,9 @@ const b64 = (x) => Buffer.from(typeof x === 'string' ? x : JSON.stringify(x)).to
 class Errore extends Error { constructor(stato, testo) { super(testo); this.stato = stato; } }
 
 function gettone() {
-  const id = process.env.ENABLE_BANKING_APP_ID?.trim(), pem = process.env.ENABLE_BANKING_KEY?.trim().replace(/\\n/g, '\n');
-  if (!id || !pem) throw new Errore(503, 'chiavi mancanti');
+  const scritto = process.env.ENABLE_BANKING_APP_ID?.trim(), id = scritto?.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i)?.[0].toLowerCase(), pem = process.env.ENABLE_BANKING_KEY?.trim().replace(/\\n/g, '\n');
+  if (!scritto || !pem) throw new Errore(503, 'chiavi mancanti');
+  if (!id) throw new Errore(503, 'application id non valido');
   let chiave;
   try { chiave = createPrivateKey(pem); } catch { throw new Errore(503, 'chiave non valida'); }
   const ora = Math.floor(Date.now() / 1000), corpo = `${b64({ typ: 'JWT', alg: 'RS256', kid: id })}.${b64({ iss: 'enablebanking.com', aud: 'api.enablebanking.com', iat: ora, exp: ora + 600 })}`;
