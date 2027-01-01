@@ -20,7 +20,7 @@ function gettone() {
 async function eb(via, corpo) {
   const r = await fetch(EB + via, { method: corpo ? 'POST' : 'GET', headers: { Authorization: `Bearer ${gettone()}`, 'Content-Type': 'application/json' }, body: corpo && JSON.stringify(corpo) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Errore(r.status === 429 ? 429 : 502, String(j.error || j.code || `enable banking ${r.status}`).slice(0, 80));
+  if (!r.ok) throw new Errore(r.status === 429 ? 429 : 502, pulisci(`${via.split(/[?/]/)[1]} ${r.status}: ${j.error || ''} ${j.message || ''}`).slice(0, 160));
   return j;
 }
 
