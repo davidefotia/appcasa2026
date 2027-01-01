@@ -83,6 +83,8 @@ const AZIONI = {
 export default async function (req, res) {
   res.setHeader('Cache-Control', 'no-store');
   try {
+    // solo un sì o un no: serve a capire se le chiavi sono al loro posto
+    if (req.method === 'GET') { let chiavi = true; try { gettone(); } catch (e) { chiavi = e.message; } return res.status(200).json({ chiavi }); }
     if (req.method !== 'POST') throw new Errore(405, 'solo POST');
     const token = /^Bearer ([\w.-]+)$/.exec(req.headers.authorization || '')?.[1];
     if (!token) throw new Errore(401, 'serve l\'accesso');
